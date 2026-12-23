@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#2563eb">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="运动计划">
+<title>通勤运动计划</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f4f6fb; --card: #ffffff; --text: #111827; --muted: #6b7280; --line: #e5e7eb;
+    --accent: #2563eb; --on-accent: #ffffff;
+    --aero: #047857; --aero-bg: #d1fae5; --ana: #b45309; --ana-bg: #fef3c7;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0b1220; --card: #151e30; --text: #e5e7eb; --muted: #9ca3af; --line: #2a3750;
+      --accent: #60a5fa; --on-accent: #0b1220;
+      --aero: #6ee7b7; --aero-bg: #064e3b; --ana: #fcd34d; --ana-bg: #451a03;
+    }
+  }
+  * { box-sizing: border-box; margin: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+    background: var(--bg); color: var(--text); line-height: 1.5;
+    -webkit-text-size-adjust: 100%;
+  }
+  main { max-width: 480px; margin: 0 auto; padding: 20px 16px calc(24px + env(safe-area-inset-bottom)); }
+  header { margin-bottom: 16px; }
+  h1 { font-size: 24px; }
+  .sub { color: var(--muted); font-size: 15px; }
+  .card { background: var(--card); border-radius: 16px; padding: 16px; margin-bottom: 12px; }
+  .card h2 { font-size: 14px; color: var(--muted); font-weight: 600; margin-bottom: 8px; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .btn {
+    min-height: 52px; border-radius: 12px; border: 1.5px solid var(--line);
+    background: transparent; color: var(--text); font-size: 17px; font-weight: 600;
+    padding: 0 12px; font-family: inherit;
+  }
+  .btn:active { transform: scale(0.98); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  .q { font-size: 18px; font-weight: 600; margin-bottom: 10px; }
+  .result { font-size: 18px; font-weight: 600; }
+  .note { font-size: 15px; color: var(--muted); }
+  .link {
+    background: none; border: none; color: var(--accent); font-size: 14px;
+    padding: 4px 0; font-family: inherit; display: inline-block;
+  }
+  .toggle { display: flex; justify-content: space-between; align-items: center; font-size: 17px; font-weight: 600; }
+  .toggle input { width: 26px; height: 26px; accent-color: var(--accent); }
+  .list { display: grid; gap: 8px; }
+  .item { display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 17px; font-weight: 600; }
+  .tag { flex: none; font-size: 13px; font-weight: 600; padding: 2px 8px; border-radius: 999px; }
+  .tag.aero { color: var(--aero); background: var(--aero-bg); }
+  .tag.ana { color: var(--ana); background: var(--ana-bg); }
+  .next { font-size: 15px; color: var(--muted); }
+  .plan { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 17px; font-weight: 600; }
+  .hist + .hist { margin-top: 14px; }
+  .hist .note { margin-bottom: 2px; }
+  .hist .result { font-size: 16px; font-weight: 500; }
+  footer { text-align: center; padding-top: 8px; }
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script>
+// --- 规则 ---
+const STORE_KEY = 'commute-plan';
+const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+
+function dateKey(d = new Date()) {
+  const pad = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function shiftKey(key, days) {
+  const d = new Date(key + 'T00:00:00');
+  d.setDate(d.getDate() + days);
+  return dateKey(d);
+}
+
+function isWeekday(key) {
+  const day = new Date(key + 'T00:00:00').getDay();
+  return day >= 1 && day <= 5;
+}
+
+// fromKey 之后到 toKey 之前，中间是否隔了工作日（没有打开网页的工作日）
+function skippedWorkday(fromKey, toKey) {
+  for (let k = shiftKey(fromKey, 1); k < toKey; k = shiftKey(k, 1)) {
+    if (isWeekday(k)) return true;
+  }
+  return false;
+}
+
+// anchor: { rodeHomeYesterday } 昨天傍晚骑车回家的话，今天早上让身体恢复
+// answers: { workday, morningCanRide, eveningCanRide, eveningCanAnaerobic }，null 表示还没回答
+// 每天只需要回答“能不能骑”：车不在身边、下雨、太累，都算“不能骑”
+function plan(anchor, answers) {
+  if (!answers.workday) {
+    return { weekend: true, rest: false, rodeIn: false, canRideHome: false, rodeHome: false, rodeHomeTonight: false, aerobic: false,
+      anaerobic: answers.eveningCanAnaerobic === true };
+  }
+  const rest = anchor.rodeHomeYesterday;
+  const rodeIn = !rest && answers.morningCanRide === true;
+  const canRideHome = !rest && !rodeIn;
+  const rodeHome = canRideHome && answers.eveningCanRide === true;
+  return {
+    weekend: false, rest, rodeIn, canRideHome, rodeHome, rodeHomeTonight: rodeHome,
+    aerobic: rodeIn || rodeHome,
+    anaerobic: !rodeHome && answers.eveningCanAnaerobic !== false,
+  };
+}
+
+// --- 无氧部位：胸、腿、肩、手臂、背 轮流练，一轮练完后下一次无氧休息 ---
+const PARTS = ['胸', '腿', '肩', '手臂', '背'];
+
+// 今天这一轮轮到谁
+function todaySession(p) {
+  store.split = store.split || { round: [...PARTS], pos: 0 };
+  const s = store.split;
+  if (s.pos >= s.round.length) return { rest: true };
+  const part = s.round[s.pos];
+  // 第二天早上要骑车的前一晚不练腿：先和下一个部位对调，腿留到早上骑车的那天
+  if (part === '腿' && !p.rodeIn) return s.round[s.pos + 1] ? { part: s.round[s.pos + 1], swap: true } : { stuck: true };
+  return { part };
+}
+
+function sessionName(p) {
+  const ses = todaySession(p);
+  if (ses.rest) return '无氧休息（这一轮练完了）';
+  if (ses.stuck) return '无氧休息（腿留到早上骑车的那天练）';
+  return ses.part;
+}
+
+// 过了一天：昨天真的练了，才把轮次往后推一格
+function advanceSplit() {
+  const s = store.saved, sp = store.split;
+  if (!s || !s.trained || !sp) return;
+  if (s.rest || sp.pos >= sp.round.length) { sp.pos = 0; return; }
+  if (s.swap) [sp.round[sp.pos], sp.round[sp.pos + 1]] = [sp.round[sp.pos + 1], sp.round[sp.pos]];
+  sp.pos++;
+}
+
+// rodeHomeTonight 只在明天就上班时才有影响；周末会把这天的恢复吸收掉
+function nextMorningText(rodeHomeTonight, tomorrowIsWorkday) {
+  return rodeHomeTonight && tomorrowIsWorkday ? '全天地铁，晚上练无氧（不安排腿）' : '早上能骑就骑车上班';
+}
+
+let store = JSON.parse(localStorage.getItem(STORE_KEY) || '{}');
+
+function persist() {
+  if (store.anchor) {
+    const p = plan(store.anchor, store.answers);
+    const ses = todaySession(p);
+    store.saved = {
+      date: store.anchor.date, rodeHomeTonight: p.rodeHomeTonight,
+      trained: p.anaerobic && !ses.stuck, rest: !!ses.rest, swap: !!ses.swap,
+    };
+  }
+  localStorage.setItem(STORE_KEY, JSON.stringify(store));
+}
+
+// 新的一天：根据上次记录知道昨天有没有骑车回家；中间隔了没记录的工作日就重新询问
+function ensureDay() {
+  const t = dateKey();
+  if ((store.anchor && store.anchor.date === t) || (store.setup && store.setup.date === t)) return;
+  const yesterday = shiftKey(t, -1);
+  const s = store.saved;
+  pushHistory();
+  const known = s && (s.date === yesterday || !skippedWorkday(s.date, t));
+  if (known) {
+    advanceSplit();
+    store.anchor = { date: t, rodeHomeYesterday: s.date === yesterday && s.rodeHomeTonight };
+    store.answers = newAnswers(t);
+    store.setup = null;
+  } else {
+    store.anchor = null;
+    store.answers = null;
+    store.setup = { date: t, rode: null };
+  }
+  persist();
+}
+
+// 换到新的一天时，把上一天的计划留下来，最多保留 7 天，最新的排在最前面
+const HISTORY_DAYS = 7;
+
+function pushHistory() {
+  if (!store.anchor || !store.answers) return;
+  const entry = { date: store.anchor.date, text: planText(plan(store.anchor, store.answers)) };
+  store.history = [entry, ...(store.history || []).filter(h => h.date !== entry.date)].slice(0, HISTORY_DAYS);
+}
+
+function newAnswers(date) {
+  return { workday: isWeekday(date), morningCanRide: null, eveningCanRide: null, eveningCanAnaerobic: null };
+}
+
+function finishSetup(rodeHomeYesterday) {
+  store.anchor = { date: store.setup.date, rodeHomeYesterday };
+  store.answers = newAnswers(store.setup.date);
+  store.setup = null;
+}
+
+// --- 界面 ---
+const app = document.getElementById('app');
+
+const btn = (action, value, label, style = '') =>
+  `<button class="btn ${style}" data-action="${action}" data-value="${value}">${label}</button>`;
+
+function choice(field, value, question, yesLabel, noLabel, yesResult, noResult) {
+  if (value === null) {
+    return `<p class="q">${question}</p>
+      <div class="row">${btn(field, 'yes', yesLabel, 'primary')}${btn(field, 'no', noLabel)}</div>`;
+  }
+  return `<p class="result">${value ? yesResult : noResult}</p>
+    <button class="link" data-action="edit" data-value="${field}">更改</button>`;
+}
+
+function renderSetup() {
+  return `<header><h1>开始使用</h1><p class="sub">先确认一件事，之后每天只需要回答“能不能”。</p></header>
+    <section class="card"><h2>昨天傍晚骑车回家了吗？</h2>
+      <div class="row">${btn('setup-rode', 'yes', '是', 'primary')}${btn('setup-rode', 'no', '否')}</div></section>`;
+}
+
+function renderMorning(a, p) {
+  let html = '<section class="card"><h2>早上</h2>';
+  if (p.rest) {
+    html += '<p class="result">地铁上班</p><p class="note">昨天骑车回家，今天早上让身体恢复</p>';
+  } else {
+    html += choice('morningCanRide', a.morningCanRide, '早上能骑车上班吗？', '能骑', '不能骑', '骑车上班', '地铁上班');
+  }
+  return html + '</section>';
+}
+
+function renderEvening(a, p) {
+  let html = '<section class="card"><h2>晚上</h2>';
+  const morningPending = !p.rest && a.morningCanRide === null;
+  if (morningPending) {
+    html += '<p class="note">先回答早上的问题</p>';
+  } else if (p.canRideHome) {
+    html += choice('eveningCanRide', a.eveningCanRide, '傍晚能骑车回家吗？', '能骑', '不能骑', '骑车回家', '地铁回家');
+  } else {
+    html += `<p class="result">地铁回家</p>${p.rodeIn ? '<p class="note">早上已经骑过车</p>' : ''}`;
+  }
+  const ridePending = p.canRideHome && a.eveningCanRide === null;
+  if (p.rodeHome) {
+    html += '<p class="note" style="margin-top:12px">骑车回家，今晚不练无氧</p>';
+  } else if (!ridePending && !morningPending) {
+    const ses = todaySession(p);
+    html += `<div style="margin-top:12px">` + (ses.part
+      ? choice('eveningCanAnaerobic', a.eveningCanAnaerobic, '今晚能练无氧吗？', '能练', '练不了', `今晚练无氧：${ses.part}`, '今晚不练无氧')
+      : `<p class="result">${sessionName(p)}</p>`) + '</div>';
+  }
+  return html + '</section>';
+}
+
+function renderSummary(a, p) {
+  const items = [];
+  if (p.aerobic) {
+    items.push(`<li class="item"><span>${p.rodeIn ? '骑车上班' : '骑车回家'}</span><span class="tag aero">有氧</span></li>`);
+  }
+  if (p.anaerobic) {
+    items.push(`<li class="item"><span>${sessionName(p)}</span><span class="tag ana">无氧</span></li>`);
+  }
+  if (!items.length) items.push('<li class="item"><span>今天休息</span></li>');
+  return `<section class="card"><h2>今天的训练</h2><ul class="list">${items.join('')}</ul>
+    <p class="plan">今天的计划：${planText(p)}</p>` +
+    (p.weekend ? '' : `
+    <p class="next" style="margin-top:12px">下一次上班：${nextMorningText(p.rodeHomeTonight, isWeekday(shiftKey(dateKey(), 1)))}</p>`) +
+    '</section>';
+}
+
+// “今天的计划”那一行的文字
+function planText(p) {
+  const parts = p.weekend ? ['不骑车'] : [
+    p.rodeIn ? '骑车上班（有氧）' : '地铁上班',
+    p.rodeHome ? '骑车回家（有氧）' : '地铁回家',
+  ];
+  parts.push(p.anaerobic ? `晚上无氧（${sessionName(p)}）` : '今晚不练无氧');
+  return parts.join(' + ');
+}
+
+function renderHistory() {
+  const rows = store.history.map(h => {
+    const d = new Date(h.date + 'T00:00:00');
+    return `<div class="hist"><p class="note">${WEEKDAYS[d.getDay()]} ${d.getMonth() + 1}月${d.getDate()}日</p>
+      <p class="result">${h.text}</p></div>`;
+  });
+  return `<section class="card"><h2>最近的训练记录（保留 ${HISTORY_DAYS} 天）</h2>${rows.join('')}</section>`;
+}
+
+function renderDay() {
+  const a = store.answers;
+  const p = plan(store.anchor, a);
+  const now = new Date();
+  let html = `<header><h1>今天的运动</h1>
+    <p class="sub">${WEEKDAYS[now.getDay()]} ${now.getMonth() + 1}月${now.getDate()}日</p></header>
+    <label class="card toggle"><span>今天上班</span>
+      <input type="checkbox" data-toggle="workday" ${a.workday ? 'checked' : ''}></label>`;
+  if (!a.workday) {
+    // 周末的无氧也跟着轮次走，这样下一周的部位才接得上
+    const ses = todaySession(p);
+    html += `<section class="card"><h2>今天不上班</h2><p class="result">不骑车</p>
+      <p class="note">周末一天爬山，另一天无氧或休息</p>
+      <div style="margin-top:12px">` + (ses.part
+        ? choice('eveningCanAnaerobic', a.eveningCanAnaerobic, '今晚练无氧吗？', '练', '不练', `今晚练无氧：${ses.part}`, '今晚不练无氧')
+        : (a.eveningCanAnaerobic ? `<p class="result">${sessionName(p)}</p><button class="link" data-action="edit" data-value="eveningCanAnaerobic">更改</button>` : '<p class="note">今天轮到无氧休息</p>')) +
+      '</div></section>' + renderSummary(a, p);
+  } else {
+    html += renderMorning(a, p) + renderEvening(a, p) + renderSummary(a, p);
+  }
+  return html + ((store.history || []).length ? renderHistory() : '') +
+    '<footer><button class="link" data-action="reset">记录有误？重置全部记录</button></footer>';
+}
+
+function render() {
+  ensureDay();
+  app.innerHTML = store.setup ? renderSetup() : renderDay();
+}
+
+function update(change) {
+  change();
+  persist();
+  render();
+}
+
+app.addEventListener('click', e => {
+  const el = e.target.closest('[data-action]');
+  if (!el) return;
+  const { action, value } = el.dataset;
+  if (action === 'reset') {
+    if (confirm('清空所有记录，重新开始？')) update(() => { store = {}; });
+  } else if (action === 'setup-rode') {
+    update(() => finishSetup(value === 'yes'));
+  } else if (action === 'edit') {
+    update(() => { store.answers[value] = null; });
+  } else {
+    update(() => { store.answers[action] = value === 'yes'; });
+  }
+});
+
+app.addEventListener('change', e => {
+  if (e.target.dataset.toggle === 'workday') update(() => { store.answers.workday = e.target.checked; });
+});
+
+document.addEventListener('visibilitychange', () => { if (!document.hidden) render(); });
+
+render();
+</script>
+</body>
+</html>
